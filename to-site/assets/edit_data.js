@@ -4,8 +4,9 @@ async function initEditPage() {
     const data = await fetchJson("/data/merged_and_tiered.json");
     const countries = await loadCountries();
     const characters = await fetchJson("/assets/characters.json");
-    const overrides = await fetchJson("/data/player_overrides.json").catch(() => ({}));
-    document.getElementById("event-list").append(...(data.events ?? []).map(event => buildEventRow(event, countries, characters)));
+    const overrides = await loadPlayerOverrides();
+    const events = applyPlayerOverrides(data.events ?? [], overrides);
+    document.getElementById("event-list").append(...events.map(event => buildEventRow(event, countries, characters)));
     // add event button
     document.getElementById("add-event").addEventListener("click", () => {
         const row = buildEventRow(newEvent(), countries, characters);
@@ -13,6 +14,16 @@ async function initEditPage() {
         row.querySelector("details").open = true;
         document.getElementById("event-list").append(row);
     });
+    const scrapedPlayers = new Map((data.events ?? []).flatMap(e => e.players ?? []).map(p => [String(p.startgg_id), p]));
+    document.querySelector(".edit-form").addEventListener("submit", async event => {
+        event.preventDefault()
+        const response = await fetch("/save-edits", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(readForm(scrapedPlayers, characters))
+        });
+        alert(response.ok ? "Saved" : `Save failed: ${response.status} ${response.statusText}`);
+    })
 }
 
 async function fetchJson(url) {
@@ -74,6 +85,7 @@ function buildPlayerRow(player, shown, countries, characters) {
     const updateSummary = () => updatePlayerSummary(row, characters);
     fields.addEventListener("change", updateSummary);
     updateSummary();
+    fields.addEventListener("change", () => { row.dataset.edited = ""; });
     return row;
 }
 
@@ -105,7 +117,7 @@ function fillCountrySelect(countries, container, code) {
         new Option("-", ""),
         ...countries.map(c => new Option(c.name, c.code.toUpperCase()))
     );
-    select.value = code ?? "";
+    select.value = code?.toUpperCase() ?? "";
 
     const updateFlag = () => {
         flag.hidden = !select.value;
@@ -135,5 +147,60 @@ function newEvent() {
     return { slug: `custom-${crypto.randomUUID()}`, tournament: "New event" };
 }
 
-
 initEditPage();
+
+function readForm(scrapedPlayers, characters) {
+    const player_overrides = {};
+    const events = {};
+    for (const row of document.querySelectorAll(".event-row")) {
+        const value = name => row.querySelector(`.event-fields [name="${name}"]`).value;
+        events[row.dataset.slug] = {
+            shown: row.querySelector(".show-toggle").checked,
+            tournament: value("tournament"),
+            event: value("event"),
+            tier: value("tier") || null,
+            country: value("country") || null,
+            city: value("city"),
+            entrants: Number(value("entrants")) || null,
+            players: [...row.querySelectorAll(".player-row")]
+                .filter(playerRow => playerRow.querySelector(".show-toggle").checked)
+                .map(playerRow => playerRow.dataset.id),
+            new_players: [...row.querySelectorAll(".player-row")]
+                .filter(playerRow => !scrapedPlayers.has(playerRow.dataset.id))
+                .map(playerRow => {
+                    const value = name => playerRow.querySelector(`.player-fields [name="${name}"]`).value;
+                    return {
+                        startgg_id: playerRow.dataset.id,
+                        tag: value("tag"),
+                        country: value("country") || null,
+                        rank: Number(value("rank")) || null,
+                        mains: [...playerRow.querySelectorAll('.player-fields [name="main"]')]
+                            .map(select => select.value)
+                            .filter(Boolean)
+                            .map(name => ({ name, icon_url: characters.find(c => c.name === name)?.icon_url })),
+                    };
+                }),
+        };
+    }
+    for (const row of document.querySelectorAll(".player-row[data-edited]")) {
+        const scraped = scrapedPlayers.get(row.dataset.id);
+        if (!scraped) continue;
+        const value = name => row.querySelector(`.player-fields [name="${name}"]`).value;
+        const tag = value("tag");
+        const country = value("country") || null;
+        const rank = Number(value("rank")) || null;
+        const mains = [...row.querySelectorAll('.player-fields [name="main"]')]
+            .map(select => select.value)
+            .filter(Boolean);
+
+        const override = {};
+        if (tag !== (scraped.tag ?? "")) override.tag = tag;
+        if (country !== (scraped.country?.toUpperCase() ?? null)) override.country = country;
+        if (rank !== (scraped.rank ?? null)) override.rank = rank;
+        if (mains.join() !== (scraped.mains ?? []).map(m => m.name).join()) {
+            override.mains = mains.map(name => ({ name, icon_url: characters.find(c => c.name === name)?.icon_url }));
+        }
+        player_overrides[row.dataset.id] = override;
+    }
+    return { events, player_overrides };
+}

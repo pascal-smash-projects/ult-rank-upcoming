@@ -285,11 +285,11 @@ async function downloadAll() {
 
 async function main() {
     try {
-        const data = await loadData();
+        const [data, overrides] = await Promise.all([loadData(), loadPlayerOverrides()]);
         weekStart = data.window?.start ?? "";
         await document.fonts.ready;
 
-        const events = selectEvents(data);
+        const events = applyPlayerOverrides(selectEvents(data), overrides);
         if (document.getElementById("board")) renderBoard(events);
         if (document.getElementById("cards")) renderCards(events);
         renderDates(data.window);
